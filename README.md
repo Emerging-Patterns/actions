@@ -162,7 +162,7 @@ The manifest entry is the version already released. Mark the version line in `fl
 version = "0.1.0"; # x-release-please-version
 ```
 
-Repos with more version files put them in `extra-files`. Generic files (`version.bend`, READMEs) need `x-release-please-version` on the version line, or `x-release-please-start-version` and `x-release-please-end` around a block (in Markdown, as HTML comments). In a block release-please rewrites the first `N.N.N` of every line, so keep addresses (`127.0.0.1`) and other packages' versions outside. A VS Code `package.json` uses the JSON updater at that repo's path:
+Repos with more version files put them in `extra-files`. Generic files (`version.bend`, READMEs) need `x-release-please-version` on the version line, or `x-release-please-start-version` and `x-release-please-end` around a block (in Markdown, as HTML comments). In a block release-please rewrites the first `N.N.N` of every line, so keep addresses (`127.0.0.1`) and other packages' versions outside. Set `"always-update": true` at the top of the config: without it release-please leaves an open release pull request alone until its notes change, and a line that starts naming the version meanwhile is released with the old one. A VS Code `package.json` uses the JSON updater at that repo's path:
 
 ```json
 "extra-files": [
