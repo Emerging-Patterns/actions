@@ -162,7 +162,7 @@ The manifest entry is the version already released. Mark the version line in `fl
 version = "0.1.0"; # x-release-please-version
 ```
 
-Repos with more version files put them in `extra-files`. Generic files (`version.bend`, READMEs) need `x-release-please-version` on the version line. A VS Code `package.json` uses the JSON updater at that repo's path:
+Repos with more version files put them in `extra-files`. Generic files (`version.bend`, READMEs) need `x-release-please-version` on the version line, or `x-release-please-start-version` and `x-release-please-end` around a block (in Markdown, as HTML comments). In a block release-please rewrites the first `N.N.N` of every line, so keep addresses (`127.0.0.1`) and other packages' versions outside. A VS Code `package.json` uses the JSON updater at that repo's path:
 
 ```json
 "extra-files": [
@@ -228,7 +228,7 @@ jobs:
       tag: ${{ inputs.tag }}
 ```
 
-`publish` runs `ez publish` only from `workflow_dispatch`. `release-please` does not call it. The hub `0x` changes only on publish, so a tag can lead it. The README `0x` stays at the last published package.
+`publish` runs `ez publish` only from `workflow_dispatch`. `release-please` does not call it. The hub `0x` changes only on publish, so a tag can lead it. A README does not state its package's `0x`: since bend 2.0.40 the README is part of what is hashed. It links to `https://hub.bend-lang.com/name/<name>@X.Y.Z.0`, which answers with it.
 
 ```yaml
 name: lock-upgrade
