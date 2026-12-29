@@ -1,0 +1,111 @@
+# `nix flake check` on a Mac, once a day, for every public repository of the
+# owner that has a flake. One job checks them all, so it needs one machine.
+#
+# This is not part of the repositories' own CI because GitHub often has no Mac
+# to give: it then cancels the job after 15 minutes or more, and a cancelled
+# job marks its commit as failed, with or without continue-on-error. Here a day
+# without a Mac shows only on this repository, and the next day tries again.
+#
+# A check that ran and failed opens an issue here, one per repository, and the
+# issue closes when the check passes again. To check one repository or a branch
+# of it before merging (no issue is opened or closed for a branch):
+#
+#   gh workflow run macos.yml -R Emerging-Patterns/actions -f repository=NAME -f ref=BRANCH
+name: macos
+
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: The one repository to check, by name. Empty checks all of them.
+        type: string
+        default: ''
+      ref:
+        description: The branch or tag to check, with `repository`. Empty is the default branch.
+        type: string
+        default: ''
+
+concurrency:
+  group: macos-${{ inputs.repository }}-${{ inputs.ref }}
+
+jobs:
+  check:
+    name: nix flake check (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Repositories with a flake
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          ONLY: ${{ inputs.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "$ONLY" ]; then
+            echo "$ONLY"
+          else
+            # shellcheck disable=SC2016 # $owner is a GraphQL variable
+            gh api graphql -F owner="$OWNER" -f query='
+              query($owner: String!) {
+                repositoryOwner(login: $owner) {
+                  repositories(first: 100, privacy: PUBLIC, isArchived: false, isFork: false) {
+                    nodes { name object(expression: "HEAD:flake.nix") { id } }
+                  }
+                }
+              }' --jq '.data.repositoryOwner.repositories.nodes[] | select(.object) | .name' | sort
+          fi | tee "$RUNNER_TEMP/repositories"
+          test -s "$RUNNER_TEMP/repositories"
+      - uses: DeterminateSystems/nix-installer-action@v23
+      # Every repository is checked, whatever the ones before it did. macOS
+      # has bash 3.2.
+      - name: nix flake check
+        id: check
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP"
+          : > passed
+          : > failed
+          : > unread
+          while read -r repo; do
+            echo "::group::$repo"
+            if ! git clone -q --depth 1 ${REF:+--branch "$REF"} "https://github.com/$OWNER/$repo" "src/$repo"; then
+              list=unread
+            elif (cd "src/$repo" && nix flake check -L < /dev/null); then
+              list=passed
+            else
+              list=failed
+            fi
+            echo "$repo" >> "$list"
+            echo "::endgroup::"
+            echo "$repo: $list" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done < repositories
+          test ! -s failed && test ! -s unread
+      - name: An issue for each failure, closed when it passes
+        if: always() && steps.check.conclusion != 'skipped' && inputs.ref == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh issue list --state open --limit 200 --json number,title --jq '.[] | "\(.number) \(.title)"' > open-issues
+          title() { echo "macOS: nix flake check fails in $1"; }
+          number() { awk -v t="$(title "$1")" '{ n = $1; sub(/^[0-9]+ /, "") } $0 == t { print n; exit }' open-issues; }
+          while read -r repo; do
+            [ -n "$(number "$repo")" ] ||
+              gh issue create --title "$(title "$repo")" --body "The log is in $RUN_URL. This issue closes when the check passes again."
+          done < failed
+          while read -r repo; do
+            n=$(number "$repo")
+            [ -z "$n" ] || gh issue close "$n" --comment "Passes again: $RUN_URL"
+          done < passed
