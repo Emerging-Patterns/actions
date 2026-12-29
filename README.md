@@ -56,21 +56,24 @@ jobs:
 ```
 
 `nix flake check` runs once per runner in `runners`, a JSON list, which is
-`["ubuntu-latest", "ubuntu-24.04-arm"]` unless set, and once per runner in
-`optional-runners`, `["macos-15"]` unless set (`macos-14` until GitHub
-retired it on 2026-11-02; `macos-15` is arm64 too). Each runner needs the
+`["ubuntu-latest", "ubuntu-24.04-arm"]` unless set. Each runner needs the
 flake's `checks` for its system. The `check` job, the status branch rules
-require, passes when every runner in `runners` did; it doesn't wait for
-`optional-runners`, whose jobs (`flake (<runner>, optional)`) still run and
-show red when they fail, so a slow macOS queue doesn't hold a merge.
-The optional runners only run when the change touches `optional-paths`, a
-regex over changed paths: by default C/JS effect code (`.c`, `.h`, `.js`,
-`.mjs`, `.cjs`) and the files that move the toolchain or a dependency
-(`flake.nix`, `flake.lock`, `ez.toml`, `ez.lock.toml`). Pure Bend behaves
-the same on every system, so a change to `.bend` files alone skips macOS. A
-push with no base to compare and a manual run always run them.
-`optional-runners: '[]'` runs none; listing macOS in `runners` makes it
-required again:
+require, passes when every runner did.
+
+macOS is not in that list because GitHub often has no Mac to give. It then
+cancels the job after 15 minutes or more, and a cancelled job marks the commit
+as failed even when nothing requires it. `macos.yml` in this repository checks
+on a Mac instead, once a day, every public repository of the organization that
+has a flake. A check that fails there opens an issue here, which closes when
+the check passes again. A day without a Mac opens none, and the next day tries
+again. To check one repository, or a branch of it before a merge:
+
+```sh
+gh workflow run macos.yml -R Emerging-Patterns/actions -f repository=ezsys -f ref=my-branch
+```
+
+A caller that lists a macOS runner in `runners` makes it required, and waits
+for a machine on every change:
 
 ```yaml
 jobs:
@@ -78,7 +81,6 @@ jobs:
     uses: Emerging-Patterns/actions/.github/workflows/nix-flake-check.yml@main
     with:
       runners: '["ubuntu-latest", "macos-15"]'
-      optional-runners: '[]'
 ```
 
 ```yaml
