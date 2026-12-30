@@ -27,6 +27,8 @@ Defaults `config-file` to `.github/release-please-config.json` and `manifest-fil
 - **Squash-merge** release-please PRs (per org branch rulesets) so release-please tags the merged commit and creates the GitHub release automatically.
 - Conventional commits: `BREAKING CHANGE` / `type!:` bumps major; `feat` bumps minor; `fix`, `perf`, `deps`, `revert` bump patch; `chore`, `docs`, `refactor`, `test`, `ci`, `build`, `style` do not trigger a release.
 - Callers using `release-please.yml` should not also run `github-release.yml`.
+- `ci-workflow: ci.yml` starts the caller's CI on each release branch, which GitHub doesn't do for a branch that `github.token` pushed.
+- `update-app: <name>` runs an app of the caller's flake on each release branch before its CI and commits the files it changed, for example measurements in a README. The app runs in a job that can only read the repository. If it fails, CI isn't started: run the failed job again.
 
 Example `.github/release-please-config.json`:
 
