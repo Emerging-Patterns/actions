@@ -1,3 +1,5 @@
+![actions](https://raw.githubusercontent.com/Emerging-Patterns/.github/main/assets/banners/actions.png)
+
 # actions
 
 Reusable GitHub Actions workflows for Emerging-Patterns [Bend 2](https://github.com/bendlang/bend) repositories: CI checks, automated releases, Bend hub publishing, and lockfile upgrades.
