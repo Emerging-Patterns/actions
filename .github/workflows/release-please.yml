@@ -44,6 +44,14 @@ name: release-please
 # keep the name the ruleset requires (check / check for a `check` job that
 # calls nix-flake-check.yml). Empty (default) is off.
 #
+# update-app names an app of the caller's flake that updates files of the
+# release, such as measurements in a README. It runs on the same release branch
+# heads, before their CI: `nix run .#<update-app>` in the checkout, and what it
+# changed is committed to the branch. The app runs in a job of its own, which
+# can only read the repository. When it fails, CI isn't started, so the release
+# waits until the failed job is run again. A head whose CI ran is not updated
+# again. Needs ci-workflow.
+#
 # Leave release-type empty and commit .github/release-please-config.json plus
 # .github/release-please-manifest.json. Those paths are the defaults, so a
 # thin caller needs no with: block. Pass config-file and manifest-file only
@@ -82,6 +90,11 @@ on:
         default: ""
       ci-workflow:
         description: "Caller CI workflow file (e.g. ci.yml) to dispatch on each open release PR head that has no run of it yet. Needs workflow_dispatch in that workflow and actions: write from the caller. Empty (default) is off."
+        required: false
+        type: string
+        default: ""
+      update-app:
+        description: "App of the caller's flake to run on each open release PR head before its CI. What it changes is committed to the release branch. Needs ci-workflow. Empty (default) is off."
         required: false
         type: string
         default: ""
@@ -128,6 +141,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       sha: ${{ steps.release.outputs.sha }}
       html_url: ${{ steps.release.outputs.html_url }}
+      heads: ${{ steps.heads.outputs.heads }}
     steps:
       - name: release-please
         id: release
@@ -140,11 +154,12 @@ jobs:
           target-branch: ${{ inputs.target-branch }}
 
       # release-please pushes with github.token, which starts no workflow, so
-      # dispatch the caller's CI on each release branch head that lacks a run.
-      # Every run checks, not only when prs_created is true: release-please
+      # find each release branch head whose CI has to be started from here.
+      # Every run looks, not only when prs_created is true: release-please
       # leaves a pull request whose notes did not change untouched (no prs
       # output), and one opened before ci-workflow was set still needs a run.
-      - name: ci on the release pull request
+      - name: release branches without a CI run
+        id: heads
         if: inputs.ci-workflow != ''
         env:
           GH_TOKEN: ${{ secrets.token || github.token }}
@@ -163,7 +178,7 @@ jobs:
           } | sort -u | while read -r branch; do
             [ -n "$branch" ] || continue
             sha=$(gh api "repos/$GH_REPO/commits/$branch" --jq .sha 2>/dev/null) || {
-              echo "$branch: no such branch"
+              echo "$branch: no such branch" >&2
               continue
             }
             # GitHub records the pull_request event github.token caused as a
@@ -174,15 +189,98 @@ jobs:
             runs=$(gh api "repos/$GH_REPO/actions/workflows/$CI_WORKFLOW/runs?head_sha=$sha&per_page=100" \
               --jq '[.workflow_runs[] | select(.conclusion as $c | ["action_required", "cancelled", "stale", "skipped"] | index($c) | not)] | length')
             if [ "$runs" -gt 0 ]; then
-              echo "$branch ($sha): $CI_WORKFLOW already ran"
+              echo "$branch ($sha): $CI_WORKFLOW already ran" >&2
             else
-              echo "$branch ($sha): dispatching $CI_WORKFLOW"
-              # The dispatch reads the workflow file on the release branch, so
-              # a release branch cut before the caller added workflow_dispatch
-              # gets HTTP 422 until release-please next rewrites the branch
-              # or someone updates it from the target branch. Warn and go on:
-              # failing here would fail the release-please job.
-              gh workflow run "$CI_WORKFLOW" --repo "$GH_REPO" --ref "$branch" ||
-                echo "::warning::$branch: could not dispatch $CI_WORKFLOW. If its copy on that branch lacks workflow_dispatch, update the branch from $target."
+              jq -cn --arg branch "$branch" --arg sha "$sha" '{$branch, $sha}'
             fi
-          done
+          done | jq -cs . | sed 's/^/heads=/' | tee -a "$GITHUB_OUTPUT"
+
+  # The app is the caller's code and what it builds: this job has no token that
+  # writes, and hands on only the difference it made.
+  update:
+    needs: release-please
+    if: inputs.update-app != '' && needs.release-please.outputs.heads != '' && needs.release-please.outputs.heads != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        head: ${{ fromJSON(needs.release-please.outputs.heads || '[]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.head.sha }}
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@v23
+      - name: run the app
+        env:
+          UPDATE_APP: ${{ inputs.update-app }}
+        run: nix run ".#$UPDATE_APP"
+      - name: what it changed
+        env:
+          SHA: ${{ matrix.head.sha }}
+        run: |
+          mkdir "$RUNNER_TEMP/update"
+          git diff --binary | tee "$RUNNER_TEMP/update/$SHA.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: update-${{ matrix.head.sha }}
+          path: ${{ runner.temp }}/update
+
+  ci:
+    needs: [release-please, update]
+    if: >-
+      !cancelled() && needs.release-please.result == 'success'
+      && (needs.update.result == 'success' || needs.update.result == 'skipped')
+      && needs.release-please.outputs.heads != '' && needs.release-please.outputs.heads != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        head: ${{ fromJSON(needs.release-please.outputs.heads || '[]') }}
+    steps:
+      - uses: actions/checkout@v4
+        if: inputs.update-app != ''
+        with:
+          ref: ${{ matrix.head.sha }}
+          token: ${{ secrets.token || github.token }}
+      - uses: actions/download-artifact@v4
+        if: inputs.update-app != ''
+        with:
+          name: update-${{ matrix.head.sha }}
+          path: ${{ runner.temp }}/update
+      # The push is refused when the branch has moved: that run updates it.
+      - name: commit what the app changed
+        if: inputs.update-app != ''
+        env:
+          BRANCH: ${{ matrix.head.branch }}
+          SHA: ${{ matrix.head.sha }}
+          UPDATE_APP: ${{ inputs.update-app }}
+        run: |
+          patch="$RUNNER_TEMP/update/$SHA.patch"
+          if [ ! -s "$patch" ]; then
+            echo "$UPDATE_APP changed nothing"
+            exit
+          fi
+          git apply --index "$patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: nix run .#$UPDATE_APP"
+          git push origin "HEAD:refs/heads/$BRANCH"
+      - name: ci on the release pull request
+        env:
+          GH_TOKEN: ${{ secrets.token || github.token }}
+          GH_REPO: ${{ github.repository }}
+          CI_WORKFLOW: ${{ inputs.ci-workflow }}
+          BRANCH: ${{ matrix.head.branch }}
+        run: |
+          # The dispatch reads the workflow file on the release branch, so
+          # a release branch cut before the caller added workflow_dispatch
+          # gets HTTP 422 until release-please next rewrites the branch
+          # or someone updates it from the target branch. Warn and go on:
+          # failing here would fail the release-please job.
+          gh workflow run "$CI_WORKFLOW" --repo "$GH_REPO" --ref "$BRANCH" ||
+            echo "::warning::$BRANCH: could not dispatch $CI_WORKFLOW. If its copy on that branch lacks workflow_dispatch, update the branch from its target."
