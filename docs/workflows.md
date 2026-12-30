@@ -1,0 +1,95 @@
+# Workflow Reference
+
+## `nix-flake-check.yml`
+
+Runs `nix flake check` once per runner in `runners` (default JSON list: `["ubuntu-latest", "ubuntu-24.04-arm"]`).
+
+macOS checks run daily via `macos.yml` across all public Emerging-Patterns flake repositories and open/close tracking issues on failures. Trigger a manual macOS check for any repo or branch:
+
+```sh
+gh workflow run macos.yml -R Emerging-Patterns/actions -f repository=ezsys -f ref=my-branch
+```
+
+Override `runners` if a caller requires macOS on every PR:
+
+```yaml
+jobs:
+  check:
+    uses: Emerging-Patterns/actions/.github/workflows/nix-flake-check.yml@main
+    with:
+      runners: '["ubuntu-latest", "macos-15"]'
+```
+
+## `release-please.yml`
+
+Defaults `config-file` to `.github/release-please-config.json` and `manifest-file` to `.github/release-please-manifest.json`. Leave `release-type` empty so `googleapis/release-please-action` v4 reads those files.
+
+- **Squash-merge** release-please PRs (per org branch rulesets) so release-please tags the merged commit and creates the GitHub release automatically.
+- Conventional commits: `BREAKING CHANGE` / `type!:` bumps major; `feat` bumps minor; `fix`, `perf`, `deps`, `revert` bump patch; `chore`, `docs`, `refactor`, `test`, `ci`, `build`, `style` do not trigger a release.
+- Callers using `release-please.yml` should not also run `github-release.yml`.
+
+Example `.github/release-please-config.json`:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "always-update": true,
+  "packages": {
+    ".": {
+      "release-type": "go",
+      "include-component-in-tag": false,
+      "extra-files": [
+        { "type": "generic", "path": "flake.nix" },
+        { "type": "generic", "path": "README.md" }
+      ]
+    }
+  }
+}
+```
+
+Example `.github/release-please-manifest.json`:
+
+```json
+{
+  ".": "0.1.0"
+}
+```
+
+Mark version lines in generic files with `# x-release-please-version`, or wrap blocks with `<!-- x-release-please-start-version -->` / `<!-- x-release-please-end -->`. Keep IP addresses (`127.0.0.1`) and other packages' versions outside version blocks, since release-please rewrites the first `N.N.N` on every line inside a block. Set `bootstrap-sha` on adoption to avoid replaying old history.
+
+## `publish.yml`
+
+Runs `ez prove` and verifies a `LICENSE` file sits beside the package entry before running `ez publish` to the Bend hub.
+
+- Pass `hub-name` (and `secrets.bend-key` from `~/.bend/bender.json` after `bend login`) to publish under a named hub release (`<hub-name>@X.Y.Z.0`).
+- Link to `https://hub.bend-lang.com/name/<name>@X.Y.Z.0` instead of embedding a package's own `0x` hash in `README.md` (`bend` includes `README.md` in the content hash).
+- Can be triggered manually via `workflow_dispatch` or chained after `release-please` (see [README.md](../README.md)).
+
+## `lock-upgrade.yml`
+
+Runs `ez lock --upgrade` (optionally scoped to `inputs.package`) and opens a PR on `chore/ez-lock-upgrade` when `ez.lock.toml` changes. Requires `contents: write` and `pull-requests: write`.
+
+```yaml
+name: lock-upgrade
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to upgrade"
+        required: false
+        type: string
+        default: ""
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  upgrade:
+    uses: Emerging-Patterns/actions/.github/workflows/lock-upgrade.yml@main
+    with:
+      package: ${{ inputs.package }}
+```
+
+## `github-release.yml` and `tag.yml`
+
+- `github-release.yml`: creates a GitHub release on `v*` tag push (for repos not using `release-please`).
+- `tag.yml`: manual `workflow_dispatch` escape hatch accepting `version` (`X.Y.Z`) and `bump` (`none`, `patch`, `minor`, `major`).
