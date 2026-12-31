@@ -24,6 +24,11 @@ name: publish
 # must go up; a refused name stops before the upload. Unnamed: `ez publish`,
 # which checks bend's hash against the one ez computes.
 #
+# A repository of several packages gives the package's `folder` and its own tag,
+# <package>-vX.Y.Z. The flake and ez.lock.toml stay the repository's. A package
+# that imports another of the repository by hash needs that one on the hub
+# first, and is refused before the upload while it is not.
+#
 # Caller (after release-please; see README for the full file):
 #   publish:
 #     needs: release-please
@@ -39,7 +44,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: "Existing tag to publish, e.g. v0.4.0"
+        description: "Existing tag to publish, e.g. v0.4.0, or cors-v0.4.0 of a package in a folder"
         required: true
         type: string
       hub-name:
@@ -47,6 +52,11 @@ on:
         required: false
         type: string
         default: ""
+      folder:
+        description: "Folder of the package, e.g. libs/cors, in a repository of several. Its ez.toml names the entry."
+        required: false
+        type: string
+        default: "."
       dry-run:
         description: "Run every check, the hub's name check included, and stop before the upload."
         required: false
@@ -58,7 +68,7 @@ on:
         required: false
 
 concurrency:
-  group: publish-${{ github.repository }}
+  group: publish-${{ github.repository }}-${{ inputs.folder }}
   cancel-in-progress: false
 
 permissions:
@@ -77,16 +87,21 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           NAME: ${{ inputs.hub-name }}
+          FOLDER: ${{ inputs.folder }}
           HAS_KEY: ${{ secrets.bend-key != '' }}
         run: |
           set -euo pipefail
-          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "::error::tag $TAG is not vX.Y.Z"; exit 1 ;; esac
-          if sed -n '/^\[package\]/,/^\[/p' ez.toml | grep -qE '^(publish-as|version)[[:space:]]*='; then
+          if [ "$FOLDER" = . ]; then form='v'; else form='[a-z0-9-]+-v'; fi
+          printf '%s' "$TAG" | grep -qxE "${form}[0-9]+\.[0-9]+\.[0-9]+" || {
+            echo "::error::tag $TAG of folder $FOLDER is not ${form}X.Y.Z"; exit 1; }
+          [ -f "$FOLDER/ez.toml" ] || { echo "::error::no $FOLDER/ez.toml"; exit 1; }
+          if sed -n '/^\[package\]/,/^\[/p' "$FOLDER/ez.toml" | grep -qE '^(publish-as|version)[[:space:]]*='; then
             echo "::error::ez.toml [package] sets publish-as/version; name the release with hub-name instead"; exit 1
           fi
-          entry=$(sed -n '/^\[package\]/,/^\[/{s/^entry *= *"\(.*\)"/\1/p}' ez.toml | head -1)
+          entry=$(sed -n '/^\[package\]/,/^\[/{s/^entry *= *"\(.*\)"/\1/p}' "$FOLDER/ez.toml" | head -1)
           entry=${entry:-main.bend}
           case "$entry" in manifest/*) echo "::error::the entry is under manifest/, which the hub reserves"; exit 1 ;; esac
+          [ "$FOLDER" = . ] || entry="$FOLDER/$entry"
           [ -f "$(dirname "$entry")/LICENSE" ] || {
             echo "::error::no LICENSE beside $entry: the package would be published as MIT-0"; exit 1; }
           if [ -n "$NAME" ]; then
@@ -94,6 +109,7 @@ jobs:
             [ "$HAS_KEY" = true ] || { echo "::error::hub-name needs the bend-key secret"; exit 1; }
           fi
           echo "ENTRY=$entry" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG##*v}.0" >> "$GITHUB_ENV"
           echo "entry $entry; hub description: $(sed -n 1p "$entry")"
       # ez from the repository's own flake: a package flake exposes it as
       # packages.ez, or at least locks it as its `ez` input (bolt's flake
@@ -141,15 +157,30 @@ jobs:
         shell: bash
         env:
           KEY: ${{ secrets.bend-key }}
-          TAG: ${{ inputs.tag }}
           NAME: ${{ inputs.hub-name }}
         run: |
           set -euo pipefail
           got=$(curl -fsS -H "authorization: Bearer $KEY" \
-            "https://hub.bend-lang.com/publish-check?name=$NAME&version=${TAG#v}.0")
+            "https://hub.bend-lang.com/publish-check?name=$NAME&version=$VERSION")
           echo "$got"
           echo "$got" | jq -e '(.name == "yours" or .name == "free") and .version_ok == true' >/dev/null || {
-            echo "::error::the hub will not take $NAME@${TAG#v}.0: $(echo "$got" | jq -r .reason)"; exit 1; }
+            echo "::error::the hub will not take $NAME@$VERSION: $(echo "$got" | jq -r .reason)"; exit 1; }
+      # what the package's folder imports by hash is another package of the
+      # repository, or a hub package without a name
+      - name: Ask the hub for what the package imports by hash
+        if: inputs.folder != '.'
+        shell: bash
+        env:
+          FOLDER: ${{ inputs.folder }}
+          DRY: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for hash in $(git grep -hoE '^import 0x[0-9a-f]{32}/' -- "$FOLDER/*.bend" | grep -oE '0x[0-9a-f]{32}' | sort -u); do
+            if curl -fsS -o /dev/null "https://hub.bend-lang.com/$hash/manifest"; then echo "$hash is on the hub"; continue; fi
+            echo "::warning::$FOLDER imports $hash, which the hub does not have: publish it first"; missing=1
+          done
+          [ "$missing" = 0 ] || [ "$DRY" = true ]
       - name: Publish
         if: ${{ !inputs.dry-run }}
         shell: bash
@@ -158,9 +189,9 @@ jobs:
           NAME: ${{ inputs.hub-name }}
         run: |
           set -euo pipefail
-          export TAG NAME ENTRY BEND_LIB
+          export NAME VERSION ENTRY BEND_LIB
           if [ -n "$NAME" ]; then
-            nix develop -c bash -c 'cd "$(dirname "$ENTRY")" && BEND_LIB="$BEND_LIB" bend "$(basename "$ENTRY")" --publish "$NAME@${TAG#v}.0"' \
+            nix develop -c bash -c 'cd "$(dirname "$ENTRY")" && BEND_LIB="$BEND_LIB" bend "$(basename "$ENTRY")" --publish "$NAME@$VERSION"' \
               | tee "$RUNNER_TEMP/published"
           else
             nix develop -c "$EZ" publish | tee "$RUNNER_TEMP/published"
@@ -169,8 +200,8 @@ jobs:
           [ -n "$hash" ] || { echo "::error::no hash in the publish output"; exit 1; }
           curl -fsS -o /dev/null "https://hub.bend-lang.com/$hash/manifest"
           if [ -n "$NAME" ]; then
-            [ "$(curl -fsS "https://hub.bend-lang.com/name/$NAME@${TAG#v}.0" | tr -d '[:space:]')" = "$hash" ] || {
-              echo "::error::$NAME@${TAG#v}.0 does not resolve to $hash"; exit 1; }
+            [ "$(curl -fsS "https://hub.bend-lang.com/name/$NAME@$VERSION" | tr -d '[:space:]')" = "$hash" ] || {
+              echo "::error::$NAME@$VERSION does not resolve to $hash"; exit 1; }
           fi
           {
             echo "### $TAG on the Bend hub"

@@ -121,6 +121,9 @@ on:
       html_url:
         description: "GitHub release URL for the root component"
         value: ${{ jobs.release-please.outputs.html_url }}
+      tags:
+        description: "The tags of all releases created, the root's and every other package's, with a space between. Empty when there are none"
+        value: ${{ jobs.release-please.outputs.tags }}
 
 concurrency:
   group: release-please-${{ github.repository }}-${{ inputs.target-branch }}
@@ -142,6 +145,7 @@ jobs:
       sha: ${{ steps.release.outputs.sha }}
       html_url: ${{ steps.release.outputs.html_url }}
       heads: ${{ steps.heads.outputs.heads }}
+      tags: ${{ steps.tags.outputs.tags }}
     steps:
       - name: release-please
         id: release
@@ -152,6 +156,17 @@ jobs:
           config-file: ${{ inputs.config-file }}
           manifest-file: ${{ inputs.manifest-file }}
           target-branch: ${{ inputs.target-branch }}
+
+      # the action has an output for each package, <folder>--tag_name, and the
+      # root's without a folder
+      - name: tags of the releases created
+        id: tags
+        env:
+          RELEASED: ${{ toJSON(steps.release.outputs) }}
+        run: |
+          set -euo pipefail
+          jq -r '[to_entries[] | select(.key | test("(^|--)tag_name$")) | .value | select(. != "")] | sort | "tags=" + join(" ")' \
+            <<<"$RELEASED" | tee -a "$GITHUB_OUTPUT"
 
       # release-please pushes with github.token, which starts no workflow, so
       # find each release branch head whose CI has to be started from here.

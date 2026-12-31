@@ -65,6 +65,7 @@ Runs `ez prove` and verifies a `LICENSE` file sits beside the package entry befo
 
 - Pass `hub-name` (and `secrets.bend-key` from `~/.bend/bender.json` after `bend login`) to publish under a named hub release (`<hub-name>@X.Y.Z.0`).
 - Link to `https://hub.bend-lang.com/name/<name>@X.Y.Z.0` instead of embedding a package's own `0x` hash in `README.md` (`bend` includes `README.md` in the content hash).
+- In a repository of several packages, pass the package's `folder` (e.g. `libs/cors`) and its own tag (`cors-v1.2.0`). Publish a package that others import by hash before them: the workflow refuses one whose imports the hub doesn't have. `release-please.yml`'s `tags` output has the tags of all packages it released.
 - Can be triggered manually via `workflow_dispatch` or chained after `release-please` (see [README.md](../README.md)).
 
 ## `lock-upgrade.yml`
