@@ -63,7 +63,8 @@ Mark version lines in generic files with `# x-release-please-version`, or wrap b
 
 Runs `ez prove` and verifies a `LICENSE` file sits beside the package entry before running `ez publish` to the Bend hub.
 
-- Pass `hub-name` (and `secrets.bend-key` from `~/.bend/bender.json` after `bend login`) to publish under a named hub release (`<hub-name>@X.Y.Z.0`).
+- A package is published under a named hub release (`<name>@X.Y.Z.0`) when its `ez.toml` has `publish-as = "<name>"` in `[package]`, or the caller passes `hub-name`. With both they have to be the same. With neither it is published by hash only. A named release needs `secrets.bend-key`, the `key` of `~/.bend/bender.json` after `bend login`.
+- `ez.toml` must not set `version`: the version is the release tag's.
 - Link to `https://hub.bend-lang.com/name/<name>@X.Y.Z.0` instead of embedding a package's own `0x` hash in `README.md` (`bend` includes `README.md` in the content hash).
 - In a repository of several packages, pass the package's `folder` (e.g. `libs/cors`) and its own tag (`cors-v1.2.0`). Publish a package that others import by hash before them: the workflow refuses one whose imports the hub doesn't have. `release-please.yml`'s `tags` output has the tags of all packages it released.
 - Can be triggered manually via `workflow_dispatch` or chained after `release-please` (see [README.md](../README.md)).
